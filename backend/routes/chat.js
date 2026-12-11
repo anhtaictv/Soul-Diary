@@ -90,7 +90,8 @@ router.post('/message', authMiddleware, async (req, res) => {
       .query(`
         SELECT COUNT(*) AS cnt FROM SoulChatMessages
         WHERE user_id=@uid AND role='user'
-          AND CAST(created_at AS DATE) = CAST(GETDATE() AS DATE)
+          AND created_at >= CAST(GETDATE() AS DATE)
+          AND created_at < DATEADD(DAY, 1, CAST(GETDATE() AS DATE))
       `);
     if (countRes.recordset[0].cnt >= DAILY_LIMIT)
       return res.status(429).json({ message: `Bạn đã dùng hết ${DAILY_LIMIT} tin nhắn hôm nay. Quay lại vào ngày mai nhé 💙` });

@@ -547,7 +547,8 @@ router.get('/profile-stats', authMiddleware, async (req, res) => {
                 WHERE user_id = @uid AND created_at >= DATEADD(DAY,-7,GETDATE())) AS this_week,
                (SELECT COUNT(*) FROM DiaryEntries
                 WHERE user_id = @uid
-                  AND MONTH(created_at)=MONTH(GETDATE()) AND YEAR(created_at)=YEAR(GETDATE())) AS this_month
+                  AND created_at >= DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1)
+                  AND created_at <  DATEADD(MONTH, 1, DATEFROMPARTS(YEAR(GETDATE()), MONTH(GETDATE()), 1))) AS this_month
         FROM Users WHERE id = @uid
       `),
     ]);

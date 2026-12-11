@@ -274,15 +274,17 @@ router.get('/monthly-report', async (req, res) => {
     const db    = await getPool();
     const month = req.query.month || new Date().toISOString().slice(0, 7);
     const [year, mon] = month.split('-').map(Number);
+    // Khoảng [đầu tháng, đầu tháng sau) để seek được IX_DiaryEntries_user_created;
+    // YEAR()/MONTH() bọc lên cột làm mất index. new Date tự xử lý tháng 12 -> tháng 1 năm sau.
     const r = await db.request()
-      .input('uid',   sql.Int, req.user.id)
-      .input('year',  sql.Int, year)
-      .input('month', sql.Int, mon)
+      .input('uid',   sql.Int,      req.user.id)
+      .input('start', sql.DateTime, new Date(year, mon - 1, 1))
+      .input('end',   sql.DateTime, new Date(year, mon, 1))
       .query(`
         SELECT CAST(created_at AS DATE) AS day, mood_score, tags,
                DATEPART(WEEK, created_at) AS week_num
         FROM DiaryEntries
-        WHERE user_id=@uid AND YEAR(created_at)=@year AND MONTH(created_at)=@month
+        WHERE user_id=@uid AND created_at >= @start AND created_at < @end
         ORDER BY created_at
       `);
     const rows = r.recordset;
@@ -318,33 +320,35 @@ router.get('/year-review', async (req, res) => {
   try {
     const year = parseInt(req.query.year) || new Date().getFullYear();
     const db   = await getPool();
+    // Khoảng [đầu năm, đầu năm sau) -> sargable, seek được IX_DiaryEntries_user_created.
+    const start = `${year}-01-01`, end = `${year + 1}-01-01`;
     const [summary, monthly, tags, sleepCorr] = await Promise.all([
-      db.request().input('uid', sql.Int, req.user.id).input('year', sql.Int, year).query(`
+      db.request().input('uid', sql.Int, req.user.id).input('start', sql.Date, start).input('end', sql.Date, end).query(`
         SELECT COUNT(*) AS total_entries,
           AVG(CAST(mood_score AS FLOAT)) AS avg_mood,
           COUNT(DISTINCT CAST(created_at AS DATE)) AS days_written
-        FROM DiaryEntries WHERE user_id=@uid AND YEAR(created_at)=@year
+        FROM DiaryEntries WHERE user_id=@uid AND created_at >= @start AND created_at < @end
       `),
-      db.request().input('uid', sql.Int, req.user.id).input('year', sql.Int, year).query(`
+      db.request().input('uid', sql.Int, req.user.id).input('start', sql.Date, start).input('end', sql.Date, end).query(`
         SELECT MONTH(created_at) AS month, COUNT(*) AS entries,
           AVG(CAST(mood_score AS FLOAT)) AS avg_mood
-        FROM DiaryEntries WHERE user_id=@uid AND YEAR(created_at)=@year
+        FROM DiaryEntries WHERE user_id=@uid AND created_at >= @start AND created_at < @end
         GROUP BY MONTH(created_at) ORDER BY month ASC
       `),
-      db.request().input('uid', sql.Int, req.user.id).input('year', sql.Int, year).query(`
+      db.request().input('uid', sql.Int, req.user.id).input('start', sql.Date, start).input('end', sql.Date, end).query(`
         SELECT TOP 5 tag, COUNT(*) AS cnt
         FROM (SELECT TRIM(value) AS tag FROM DiaryEntries
               CROSS APPLY STRING_SPLIT(tags, ',')
-              WHERE user_id=@uid AND YEAR(created_at)=@year AND tags IS NOT NULL AND tags != '') t
+              WHERE user_id=@uid AND created_at >= @start AND created_at < @end AND tags IS NOT NULL AND tags != '') t
         GROUP BY tag ORDER BY cnt DESC
       `),
-      db.request().input('uid', sql.Int, req.user.id).input('year', sql.Int, year).query(`
+      db.request().input('uid', sql.Int, req.user.id).input('start', sql.Date, start).input('end', sql.Date, end).query(`
         SELECT CASE WHEN sleep_hours < 6 THEN N'Thiếu ngủ (<6h)'
                     WHEN sleep_hours <= 8 THEN N'Đủ giấc (6-8h)'
                     ELSE N'Ngủ nhiều (>8h)' END AS sleep_band,
                AVG(CAST(mood_score AS FLOAT)) AS avg_mood, COUNT(*) AS cnt
         FROM DiaryEntries
-        WHERE user_id=@uid AND YEAR(created_at)=@year AND sleep_hours IS NOT NULL
+        WHERE user_id=@uid AND created_at >= @start AND created_at < @end AND sleep_hours IS NOT NULL
         GROUP BY CASE WHEN sleep_hours < 6 THEN N'Thiếu ngủ (<6h)'
                       WHEN sleep_hours <= 8 THEN N'Đủ giấc (6-8h)'
                       ELSE N'Ngủ nhiều (>8h)' END
@@ -368,21 +372,23 @@ router.get('/year-stats', async (req, res) => {
     const db   = await getPool();
     const uid  = req.user.id;
     const year = parseInt(req.query.year) || new Date().getFullYear();
+    // Khoảng [đầu năm, đầu năm sau) -> sargable, seek được IX_DiaryEntries_user_created.
+    const start = `${year}-01-01`, end = `${year + 1}-01-01`;
     const [overallR, monthlyR, tagsR, userR] = await Promise.all([
-      db.request().input('uid', sql.Int, uid).input('year', sql.Int, year).query(`
+      db.request().input('uid', sql.Int, uid).input('start', sql.Date, start).input('end', sql.Date, end).query(`
         SELECT COUNT(*) as totalEntries, ROUND(AVG(CAST(mood_score AS FLOAT)), 1) as avgMood
-        FROM DiaryEntries WHERE user_id = @uid AND DATEPART(YEAR, created_at) = @year
+        FROM DiaryEntries WHERE user_id = @uid AND created_at >= @start AND created_at < @end
       `),
-      db.request().input('uid', sql.Int, uid).input('year', sql.Int, year).query(`
+      db.request().input('uid', sql.Int, uid).input('start', sql.Date, start).input('end', sql.Date, end).query(`
         SELECT DATEPART(MONTH, created_at) as month, COUNT(*) as count,
                ROUND(AVG(CAST(mood_score AS FLOAT)), 1) as avg
-        FROM DiaryEntries WHERE user_id = @uid AND DATEPART(YEAR, created_at) = @year
+        FROM DiaryEntries WHERE user_id = @uid AND created_at >= @start AND created_at < @end
         GROUP BY DATEPART(MONTH, created_at) ORDER BY month
       `),
-      db.request().input('uid', sql.Int, uid).input('year', sql.Int, year).query(`
+      db.request().input('uid', sql.Int, uid).input('start', sql.Date, start).input('end', sql.Date, end).query(`
         SELECT TOP 5 value as tag, COUNT(*) as count
         FROM DiaryEntries CROSS APPLY STRING_SPLIT(tags, '|')
-        WHERE user_id = @uid AND DATEPART(YEAR, created_at) = @year
+        WHERE user_id = @uid AND created_at >= @start AND created_at < @end
           AND tags IS NOT NULL AND tags != '' AND value != ''
         GROUP BY value ORDER BY count DESC
       `),
@@ -430,7 +436,7 @@ router.get('/compare', async (req, res) => {
         .query(`
           SELECT COUNT(*) as total, ROUND(AVG(CAST(mood_score AS FLOAT)), 1) as avgMood,
                  MAX(mood_score) as maxMood, MIN(mood_score) as minMood
-          FROM DiaryEntries WHERE user_id = @uid AND CAST(created_at AS DATE) BETWEEN @from AND @to
+          FROM DiaryEntries WHERE user_id = @uid AND created_at >= @from AND created_at < DATEADD(DAY, 1, @to)
         `);
       const tags = await db.request()
         .input('uid',  sql.Int,      uid)
@@ -439,7 +445,7 @@ router.get('/compare', async (req, res) => {
         .query(`
           SELECT TOP 5 value as tag, COUNT(*) as count
           FROM DiaryEntries CROSS APPLY STRING_SPLIT(tags, '|')
-          WHERE user_id = @uid AND CAST(created_at AS DATE) BETWEEN @from AND @to
+          WHERE user_id = @uid AND created_at >= @from AND created_at < DATEADD(DAY, 1, @to)
             AND tags IS NOT NULL AND tags != '' AND value != ''
           GROUP BY value ORDER BY count DESC
         `);
@@ -487,7 +493,7 @@ router.get('/export', async (req, res) => {
                ISNULL(event_text, '') AS event_text, ISNULL(thoughts, '') AS thoughts,
                ISNULL(gratitude, '') AS gratitude, ISNULL(tags, '[]') AS tags
         FROM DiaryEntries
-        WHERE user_id = @uid AND created_at >= @from AND CAST(created_at AS DATE) <= @to
+        WHERE user_id = @uid AND created_at >= @from AND created_at < DATEADD(DAY, 1, @to)
         ORDER BY created_at DESC
       `);
     const decrypted = decryptRows(result.recordset, ['event_text', 'thoughts', 'gratitude']);
